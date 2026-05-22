@@ -1,0 +1,152 @@
+services:
+  apigateway:
+    image: apigateway
+    build:
+      context: .
+      dockerfile: ApiGateway/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__ApiGateway: Host=apigateway-postgres;Port=5432;Database=fitflow_gateway;Username=${APIGATEWAY_POSTGRES_USER:-postgres};Password=${APIGATEWAY_POSTGRES_PASSWORD:-postgres}
+      InterviewService__GrpcAddress: http://interview-grpc-api:8080
+      Authentication__Authority: http://localhost:8080/realms/fitflow
+      Authentication__MetadataAddress: http://keycloak:8080/realms/fitflow/.well-known/openid-configuration
+      Authentication__BackchannelAuthority: http://keycloak:8080/realms/fitflow
+      Authentication__Audience: fitflow-api
+      Authentication__RequireHttpsMetadata: "false"
+      Cors__AllowedOrigins__0: http://localhost:3000
+      Cors__AllowedOrigins__1: http://localhost:3001
+      Cors__AllowedOrigins__2: http://localhost:3002
+      Cors__AllowedOrigins__3: http://localhost:5173
+      Cors__AllowedOrigins__4: http://127.0.0.1:5173
+    ports:
+      - "5266:8080"
+    depends_on:
+      keycloak:
+        condition: service_started
+      apigateway-postgres:
+        condition: service_healthy
+      interview-grpc-api:
+        condition: service_started
+
+  apigateway-postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: fitflow_gateway
+      POSTGRES_USER: ${APIGATEWAY_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${APIGATEWAY_POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - apigateway-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d fitflow_gateway"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.2
+    command:
+      - start-dev
+      - --import-realm
+      - --spi-theme-static-max-age=-1
+      - --spi-theme-cache-themes=false
+      - --spi-theme-cache-templates=false
+      - --hostname=http://localhost:8080
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      KC_DB: postgres
+      KC_DB_URL_HOST: keycloak-postgres
+      KC_DB_URL_DATABASE: keycloak
+      KC_DB_USERNAME: ${KEYCLOAK_POSTGRES_USER:-postgres}
+      KC_DB_PASSWORD: ${KEYCLOAK_POSTGRES_PASSWORD:-postgres}
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./keycloak/realm:/opt/keycloak/data/import:ro
+      - ./keycloak/themes:/opt/keycloak/themes:ro
+    depends_on:
+      keycloak-postgres:
+        condition: service_healthy
+
+  keycloak-postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: ${KEYCLOAK_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${KEYCLOAK_POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - keycloak-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d keycloak"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  auth-tester:
+    image: node:22-alpine
+    working_dir: /app
+    command: sh -c "npm install && npm run dev"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ../../Frontend/AuthTester:/app
+      - auth-tester-node-modules:/app/node_modules
+    depends_on:
+      keycloak:
+        condition: service_started
+      apigateway:
+        condition: service_started
+
+  interview-grpc-api:
+    image: fitflow-interview-grpc-api
+    build:
+      context: ../InterviewService
+      dockerfile: InterviewService.Api/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+      Kestrel__EndpointDefaults__Protocols: Http2
+      ConnectionStrings__Redis: interview-redis:6379
+      ConnectionStrings__Postgres: Host=interview-postgres-auth;Port=5432;Database=fitflow_interviews;Username=${INTERVIEW_POSTGRES_USER:-postgres};Password=${INTERVIEW_POSTGRES_PASSWORD:-postgres}
+      TextAI__ApiEndpoint: ${TEXTAI_API_ENDPOINT:-https://polza.ai/api/v1}
+      AIModels__defaultModel__modelAlias: ${INTERVIEWER_MODEL_ALIAS:-Grok 4.20}
+      AIModels__defaultModel__modelName: ${INTERVIEWER_MODEL_NAME:-x-ai/grok-4.20}
+      AIModels__defaultModel__supportsJsonOutput: "true"
+      AIModels__defaultModel__supportsFunctionCalling: ${INTERVIEWER_MODEL_SUPPORTS_FUNCTION_CALLING:-false}
+    ports:
+      - "7297:8080"
+    depends_on:
+      interview-postgres-auth:
+        condition: service_healthy
+      interview-redis:
+        condition: service_started
+
+  interview-postgres-auth:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: fitflow_interviews
+      POSTGRES_USER: ${INTERVIEW_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${INTERVIEW_POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - interview-postgres-auth-data-2:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d fitflow_interviews"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  interview-redis:
+    image: redis/redis-stack:latest
+    ports:
+      - "${INTERVIEW_REDIS_PORT:-56379}:6379"
+      - "${INTERVIEW_REDIS_UI_PORT:-58001}:8001"
+
+volumes:
+  apigateway-postgres-data:
+  auth-tester-node-modules:
+  interview-postgres-auth-data-2:
+  keycloak-postgres-data:
